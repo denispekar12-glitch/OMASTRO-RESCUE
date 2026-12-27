@@ -1,9 +1,20 @@
+
 cmake_minimum_required(VERSION 3.20)
-project(OMASTRO_RESCUE LANGUAGES CXX)
+
+project(OMASTRO_RESCUE)
+
 set(CMAKE_CXX_STANDARD 17)
-add_executable(OMASTRO_RESCUE WIN32 main.cpp)
-target_compile_definitions(OMASTRO_RESCUE PRIVATE OMASTRO_WINRE=0 UNICODE _UNICODE)
-target_link_libraries(OMASTRO_RESCUE PRIVATE shell32)
-add_executable(OMASTRO_RESCUE_WINRE WIN32 main.cpp)
-target_compile_definitions(OMASTRO_RESCUE_WINRE PRIVATE OMASTRO_WINRE=1 UNICODE _UNICODE)
-target_link_libraries(OMASTRO_RESCUE_WINRE PRIVATE shell32)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_executable(omastro_rescue WIN32
+    main.cpp
+)
+
+target_link_libraries(omastro_rescue PRIVATE
+    comctl32
+    advapi32
+    ole32
+    oleaut32
+    taskschd
+    shell32
+)
