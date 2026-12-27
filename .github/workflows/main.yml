@@ -13,18 +13,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          path: source
 
-      - name: Show folders
-        shell: pwsh
-        run: |
-          Get-Location
-          Get-ChildItem -Force
-          Get-ChildItem source -Force
+      - name: Check files
+        run: Get-ChildItem -Force
 
       - name: Configure CMake
-        run: cmake -S source -B build -A x64
+        run: cmake -S . -B build -A x64
 
-      - name: Build project
+      - name: Build OMASTRO RESCUE
         run: cmake --build build --config Release
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMASTRO-RESCUE.
+          path: build/Release/*.exe
+          if-no-files-found: error
