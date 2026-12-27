@@ -1,4 +1,5 @@
-name: OMASTRO RESCUE Build
+
+name: OMASTRO RESCUE. Build
 
 on:
   workflow_dispatch:
@@ -13,14 +14,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          path: .
 
       - name: Show project files
-        run: Get-ChildItem
+        run: Get-ChildItem -Force
 
       - name: Configure CMake
         run: cmake -S . -B build -A x64
 
       - name: Build project
         run: cmake --build build --config Release
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMASTRO-RESCUE.
+          path: build/Release/*.exe
+          if-no-files-found: error
