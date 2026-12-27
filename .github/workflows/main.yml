@@ -3,26 +3,26 @@ name: OMASTRO RESCUE Build
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
 
 jobs:
   build:
     runs-on: windows-latest
+
+    defaults:
+      run:
+        working-directory: .
+
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          path: source
+          repository: denispekar12-glitch/OMASTRO-RESCUE.
 
-      - name: Configure
-        run: cmake -S source -B build -A x64
+      - name: Check files
+        run: dir
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
 
       - name: Build
         run: cmake --build build --config Release
-
-      - name: Upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: OMASTRO-RESCUE
-          path: build/Release/*.exe
