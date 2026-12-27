@@ -1,7 +1,8 @@
+
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
 #include <tlhelp32.h>
-#include <shellapi.h>
 #include <shlobj.h>
 #include <taskschd.h>
 #include <oleauto.h>
@@ -22,29 +23,36 @@ namespace fs = std::filesystem;
 HWND hTabs = nullptr;
 HWND hList = nullptr;
 HWND hStatus = nullptr;
-HWND hRefresh = nullptr;
+HWND hMain = nullptr;
 
-HFONT hFont = nullptr;
-int currentTab = 0;
+const wchar_t* APP_TITLE = L"OMASTRO RESCUE";
+int currentPage = 0;
 
-const wchar_t* tabNames[] = {
-    L"Процеси",
-    L"Файли",
-    L"Автозапуск",
-    L"Реєстр",
-    L"Планувальник",
-    L"Налаштування"
-};
-
-void SetStatus(const wchar_t* text)
+void SetStatus(const std::wstring& value)
 {
     if (hStatus)
-        SetWindowTextW(hStatus, text);
+        SetWindowTextW(hStatus, value.c_str());
 }
 
 void ClearList()
 {
-    ListView_DeleteAllItems(hList);
+    SendMessageW(hList, LVM_DELETEALLITEMS, 0, 0);
+}
+
+void AddColumn(int index, const wchar_t* title, int width)
+{
+    LVCOLUMNW column{};
+    column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+    column.pszText = const_cast<LPWSTR>(title);
+    column.cx = width;
+    column.iSubItem = index;
+
+    SendMessageW(
+        hList,
+        LVM_INSERTCOLUMNW,
+        index,
+        reinterpret_cast<LPARAM>(&column)
+    );
 }
 
 void AddRow(
@@ -52,43 +60,78 @@ void AddRow(
     const std::wstring& second,
     const std::wstring& third)
 {
-    int index = ListView_GetItemCount(hList);
+    int index = (int)SendMessageW(hList, LVM_GETITEMCOUNT, 0, 0);
 
-    LVITEMW item = {};
+    LVITEMW item{};
     item.mask = LVIF_TEXT;
     item.iItem = index;
     item.pszText = const_cast<LPWSTR>(first.c_str());
 
-    ListView_InsertItem(hList, &item);
-
-    ListView_SetItemText(
-        hList, index, 1,
-        const_cast<LPWSTR>(second.c_str())
+    SendMessageW(
+        hList,
+        LVM_INSERTITEMW,
+        0,
+        reinterpret_cast<LPARAM>(&item)
     );
 
-    ListView_SetItemText(
-        hList, index, 2,
-        const_cast<LPWSTR>(third.c_str())
+    LVITEMW sub{};
+    sub.iSubItem = 1;
+    sub.pszText = const_cast<LPWSTR>(second.c_str());
+
+    SendMessageW(
+        hList,
+        LVM_SETITEMTEXTW,
+        index,
+        reinterpret_cast<LPARAM>(&sub)
+    );
+
+    sub.iSubItem = 2;
+    sub.pszText = const_cast<LPWSTR>(third.c_str());
+
+    SendMessageW(
+        hList,
+        LVM_SETITEMTEXTW,
+        index,
+        reinterpret_cast<LPARAM>(&sub)
     );
 }
 
-// ===============================
-// ДИСПЕТЧЕР ПРОЦЕСІВ
-// ===============================
+void PrepareColumns()
+{
+    SendMessageW(hList, LVM_DELETEALLITEMS, 0, 0);
+
+    while (SendMessageW(hList, LVM_GETHEADER, 0, 0))
+    {
+        int count = Header_GetItemCount(
+            (HWND)SendMessageW(hList, LVM_GETHEADER, 0, 0)
+        );
+
+        if (count <= 0)
+            break;
+
+        SendMessageW(hList, LVM_DELETECOLUMN, 0, 0);
+    }
+
+    AddColumn(0, L"Назва", 260);
+    AddColumn(1, L"Інформація", 220);
+    AddColumn(2, L"Розташування", 430);
+}
 
 void ShowProcesses()
 {
+    PrepareColumns();
+
     HANDLE snapshot = CreateToolhelp32Snapshot(
         TH32CS_SNAPPROCESS, 0
     );
 
     if (snapshot == INVALID_HANDLE_VALUE)
     {
-        SetStatus(L"Помилка отримання списку процесів.");
+        SetStatus(L"Не вдалося отримати список процесів.");
         return;
     }
 
-    PROCESSENTRY32W entry = {};
+    PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
 
     if (Process32FirstW(snapshot, &entry))
@@ -98,189 +141,209 @@ void ShowProcesses()
             AddRow(
                 entry.szExeFile,
                 std::to_wstring(entry.th32ProcessID),
-                std::to_wstring(entry.cntThreads)
+                L"Процес Windows"
             );
-
-        } while (Process32NextW(snapshot, &entry));
+        }
+        while (Process32NextW(snapshot, &entry));
     }
 
     CloseHandle(snapshot);
-
-    SetStatus(L"Список процесів оновлено.");
+    SetStatus(L"Список запущених процесів.");
 }
-
-// ===============================
-// ВЛАСНИЙ ПЕРЕГЛЯД ФАЙЛІВ
-// ===============================
 
 void ShowFiles()
 {
+    PrepareColumns();
+
     std::error_code error;
+    fs::path root = L"C:\\";
 
-    fs::directory_iterator iterator(
-        L"C:\\",
-        error
-    );
-
-    if (error)
+    if (!fs::exists(root, error))
     {
-        SetStatus(L"Не вдалося прочитати диск C:.");
+        SetStatus(L"Диск C: недоступний.");
         return;
     }
 
-    for (const auto& item : iterator)
+    for (const auto& item :
+        fs::directory_iterator(root, error))
     {
-        std::error_code itemError;
+        if (error)
+            break;
 
         std::wstring name =
             item.path().filename().wstring();
 
-        bool directory =
-            item.is_directory(itemError);
-
         std::wstring type =
-            directory ? L"Папка" : L"Файл";
+            item.is_directory(error) ? L"Папка" : L"Файл";
 
-        std::wstring size = L"-";
-
-        if (!directory && item.is_regular_file(itemError))
-        {
-            auto bytes = item.file_size(itemError);
-
-            if (!itemError)
-                size = std::to_wstring(bytes) + L" байт";
-        }
-
-        AddRow(name, type, size);
+        AddRow(
+            name,
+            type,
+            item.path().wstring()
+        );
     }
 
-    SetStatus(L"Показано вміст диска C:.");
+    SetStatus(L"Перегляд файлів диска C:.");
 }
 
-// ===============================
-// АВТОЗАПУСК
-// ===============================
-
-void ReadRunKey(HKEY root, const wchar_t* path)
+void ShowStartup()
 {
+    PrepareColumns();
+
+    const wchar_t* paths[] = {
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
+    };
+
+    HKEY roots[] = {
+        HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE
+    };
+
+    for (HKEY root : roots)
+    {
+        for (const wchar_t* path : paths)
+        {
+            HKEY key = nullptr;
+
+            if (RegOpenKeyExW(
+                root, path, 0, KEY_READ, &key
+            ) != ERROR_SUCCESS)
+                continue;
+
+            DWORD index = 0;
+            wchar_t name[512];
+            BYTE data[2048];
+
+            while (true)
+            {
+                DWORD nameSize = 512;
+                DWORD dataSize = sizeof(data);
+                DWORD type = 0;
+
+                LONG result = RegEnumValueW(
+                    key,
+                    index++,
+                    name,
+                    &nameSize,
+                    nullptr,
+                    &type,
+                    data,
+                    &dataSize
+                );
+
+                if (result != ERROR_SUCCESS)
+                    break;
+
+                std::wstring value;
+
+                if (type == REG_SZ ||
+                    type == REG_EXPAND_SZ)
+                {
+                    value.assign(
+                        reinterpret_cast<wchar_t*>(data),
+                        dataSize / sizeof(wchar_t)
+                    );
+
+                    while (!value.empty() &&
+                        value.back() == L'\0')
+                        value.pop_back();
+                }
+                else
+                {
+                    value = L"Інші дані реєстру";
+                }
+
+                AddRow(name, value, path);
+            }
+
+            RegCloseKey(key);
+        }
+    }
+
+    SetStatus(L"Перегляд записів автозапуску.");
+}
+
+void ShowRegistry()
+{
+    PrepareColumns();
+
     HKEY key = nullptr;
 
     LONG result = RegOpenKeyExW(
-        root,
-        path,
+        HKEY_LOCAL_MACHINE,
+        L"SOFTWARE",
         0,
         KEY_READ,
         &key
     );
 
     if (result != ERROR_SUCCESS)
-        return;
-
-    wchar_t name[512];
-    wchar_t data[2048];
-
-    for (DWORD i = 0; ; ++i)
     {
-        DWORD nameSize = 512;
-        DWORD dataSize = sizeof(data);
-        DWORD type = 0;
+        SetStatus(L"Не вдалося відкрити розділ реєстру.");
+        return;
+    }
 
-        result = RegEnumValueW(
+    DWORD index = 0;
+    wchar_t name[512];
+
+    while (true)
+    {
+        DWORD size = 512;
+
+        result = RegEnumKeyExW(
             key,
-            i,
+            index++,
             name,
-            &nameSize,
+            &size,
             nullptr,
-            &type,
-            reinterpret_cast<LPBYTE>(data),
-            &dataSize
+            nullptr,
+            nullptr,
+            nullptr
         );
 
         if (result != ERROR_SUCCESS)
             break;
 
-        if (type == REG_SZ || type == REG_EXPAND_SZ)
-        {
-            data[2047] = L'\0';
-
-            AddRow(
-                name,
-                data,
-                L"Запис автозапуску"
-            );
-        }
+        AddRow(
+            name,
+            L"Розділ реєстру",
+            L"HKEY_LOCAL_MACHINE\\SOFTWARE"
+        );
     }
 
     RegCloseKey(key);
+
+    SetStatus(L"Реєстр Windows — режим перегляду.");
 }
 
-void ShowStartup()
+std::wstring TaskStateName(TASK_STATE state)
 {
-    ReadRunKey(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-    );
+    switch (state)
+    {
+    case TASK_STATE_DISABLED:
+        return L"Вимкнене";
 
-    ReadRunKey(
-        HKEY_LOCAL_MACHINE,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-    );
+    case TASK_STATE_QUEUED:
+        return L"У черзі";
 
-    SetStatus(
-        L"Автозапуск: режим безпечного перегляду."
-    );
+    case TASK_STATE_READY:
+        return L"Готове";
+
+    case TASK_STATE_RUNNING:
+        return L"Виконується";
+
+    default:
+        return L"Невідомо";
+    }
 }
-
-// ===============================
-// РЕДАКТОР РЕЄСТРУ
-// ===============================
-
-void ShowRegistry()
-{
-    AddRow(
-        L"HKEY_CURRENT_USER",
-        L"Поточний користувач",
-        L"Розділ реєстру"
-    );
-
-    AddRow(
-        L"HKEY_LOCAL_MACHINE",
-        L"Налаштування комп'ютера",
-        L"Розділ реєстру"
-    );
-
-    AddRow(
-        L"HKEY_CLASSES_ROOT",
-        L"Типи файлів і компоненти",
-        L"Розділ реєстру"
-    );
-
-    AddRow(
-        L"HKEY_USERS",
-        L"Профілі користувачів",
-        L"Розділ реєстру"
-    );
-
-    AddRow(
-        L"HKEY_CURRENT_CONFIG",
-        L"Поточна конфігурація",
-        L"Розділ реєстру"
-    );
-
-    SetStatus(
-        L"Реєстр: інформаційний режим. Зміни вимкнені."
-    );
-}
-
-// ===============================
-// ПЛАНУВАЛЬНИК ЗАВДАНЬ
-// ===============================
 
 void ShowScheduledTasks()
 {
+    PrepareColumns();
+
     HRESULT initResult = CoInitializeEx(
-        nullptr,
-        COINIT_APARTMENTTHREADED
+        nullptr, COINIT_MULTITHREADED
     );
 
     bool initialized = SUCCEEDED(initResult);
@@ -288,17 +351,13 @@ void ShowScheduledTasks()
     if (FAILED(initResult) &&
         initResult != RPC_E_CHANGED_MODE)
     {
-        SetStatus(L"Помилка ініціалізації COM.");
+        SetStatus(L"Не вдалося ініціалізувати COM.");
         return;
     }
 
     ITaskService* service = nullptr;
-    ITaskFolder* folder = nullptr;
 
-    // ВИПРАВЛЕНИЙ ТИП:
-    IRegisteredTaskCollection* tasks = nullptr;
-
-    HRESULT hr = CoCreateInstance(
+    HRESULT result = CoCreateInstance(
         CLSID_TaskScheduler,
         nullptr,
         CLSCTX_INPROC_SERVER,
@@ -306,175 +365,108 @@ void ShowScheduledTasks()
         reinterpret_cast<void**>(&service)
     );
 
-    if (FAILED(hr))
+    if (FAILED(result) || !service)
     {
-        SetStatus(
-            L"Планувальник недоступний у цій системі."
-        );
-
+        SetStatus(L"Планувальник завдань недоступний.");
         if (initialized)
             CoUninitialize();
-
         return;
     }
 
     VARIANT empty;
     VariantInit(&empty);
 
-    hr = service->Connect(
-        empty,
-        empty,
-        empty,
-        empty
+    result = service->Connect(
+        empty, empty, empty, empty
     );
 
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(result))
     {
-        BSTR path = SysAllocString(L"\\");
+        ITaskFolder* folder = nullptr;
 
-        hr = service->GetFolder(path, &folder);
-
-        SysFreeString(path);
-    }
-
-    if (SUCCEEDED(hr))
-    {
-        hr = folder->GetTasks(
-            TASK_ENUM_HIDDEN,
-            &tasks
+        result = service->GetFolder(
+            _bstr_t(L"\\"),
+            &folder
         );
-    }
 
-    if (SUCCEEDED(hr))
-    {
-        LONG count = 0;
-
-        tasks->get_Count(&count);
-
-        for (LONG i = 1; i <= count; ++i)
+        if (SUCCEEDED(result) && folder)
         {
-            VARIANT index;
-            VariantInit(&index);
+            IRegisteredTaskCollection* tasks = nullptr;
 
-            index.vt = VT_I4;
-            index.lVal = i;
+            result = folder->GetTasks(
+                TASK_ENUM_HIDDEN,
+                &tasks
+            );
 
-            IRegisteredTask* task = nullptr;
-
-            if (SUCCEEDED(tasks->get_Item(index, &task)))
+            if (SUCCEEDED(result) && tasks)
             {
-                BSTR name = nullptr;
-                TASK_STATE state;
+                LONG count = 0;
+                tasks->get_Count(&count);
 
-                task->get_Name(&name);
-                task->get_State(&state);
-
-                std::wstring stateText;
-
-                switch (state)
+                for (LONG i = 1; i <= count; i++)
                 {
-                case TASK_STATE_READY:
-                    stateText = L"Готове";
-                    break;
+                    IRegisteredTask* task = nullptr;
 
-                case TASK_STATE_RUNNING:
-                    stateText = L"Виконується";
-                    break;
+                    if (FAILED(tasks->get_Item(
+                        _variant_t(i), &task
+                    )))
+                        continue;
 
-                case TASK_STATE_DISABLED:
-                    stateText = L"Вимкнене";
-                    break;
+                    BSTR name = nullptr;
+                    TASK_STATE state = TASK_STATE_UNKNOWN;
 
-                default:
-                    stateText = L"Інший стан";
-                    break;
+                    task->get_Name(&name);
+                    task->get_State(&state);
+
+                    std::wstring taskName =
+                        name ? name : L"Без назви";
+
+                    AddRow(
+                        taskName,
+                        TaskStateName(state),
+                        L"Планувальник Windows"
+                    );
+
+                    if (name)
+                        SysFreeString(name);
+
+                    task->Release();
                 }
 
-                AddRow(
-                    name ? name : L"Без назви",
-                    stateText,
-                    L"Заплановане завдання"
-                );
-
-                if (name)
-                    SysFreeString(name);
-
-                task->Release();
+                tasks->Release();
             }
 
-            VariantClear(&index);
+            folder->Release();
         }
-
-        SetStatus(L"Список завдань оновлено.");
-    }
-    else
-    {
-        SetStatus(
-            L"Не вдалося отримати список завдань."
-        );
     }
 
-    if (tasks)
-        tasks->Release();
-
-    if (folder)
-        folder->Release();
-
-    if (service)
-        service->Release();
+    service->Release();
 
     if (initialized)
         CoUninitialize();
-}
 
-// ===============================
-// НАЛАШТУВАННЯ
-// ===============================
+    SetStatus(L"Перегляд запланованих завдань.");
+}
 
 void ShowSettings()
 {
-    AddRow(
-        L"Мова",
-        L"Українська",
-        L"Активна"
-    );
+    PrepareColumns();
 
-    AddRow(
-        L"Шрифт",
-        L"Segoe UI",
-        L"Інтерфейс"
-    );
+    AddRow(L"Програма", L"OMASTRO RESCUE", L"Інформація");
+    AddRow(L"Версія", L"1.0", L"Інформація");
+    AddRow(L"Мова", L"Українська", L"Інтерфейс");
+    AddRow(L"Режим", L"Перегляд системи", L"Безпечний режим");
+    AddRow(L"Реєстр", L"Тільки читання", L"Захист");
+    AddRow(L"Автозапуск", L"Тільки перегляд", L"Захист");
 
-    AddRow(
-        L"Тема",
-        L"Світла",
-        L"Поточна"
-    );
-
-    AddRow(
-        L"PowerShell",
-        L"Не використовується",
-        L"Windows API"
-    );
-
-    AddRow(
-        L"Версія",
-        L"2.0",
-        L"OMASTRO RESCUE"
-    );
-
-    SetStatus(L"Налаштування програми.");
+    SetStatus(L"Налаштування OMASTRO RESCUE.");
 }
 
-// ===============================
-// ОНОВЛЕННЯ ВКЛАДОК
-// ===============================
-
-void RefreshPage()
+void ShowPage(int page)
 {
-    ClearList();
+    currentPage = page;
 
-    switch (currentTab)
+    switch (page)
     {
     case 0:
         ShowProcesses();
@@ -501,307 +493,207 @@ void RefreshPage()
         break;
 
     default:
-        SetStatus(L"Невідома вкладка.");
+        ShowProcesses();
         break;
     }
 }
 
-// ===============================
-// КОЛОНКИ ТАБЛИЦІ
-// ===============================
-
-void CreateColumns()
+void CreateInterface(HWND hwnd)
 {
+    hTabs = CreateWindowExW(
+        0,
+        WC_TABCONTROLW,
+        L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        10, 10, 900, 35,
+        hwnd,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr
+    );
+
     const wchar_t* names[] = {
-        L"Назва",
-        L"Інформація",
-        L"Тип / стан"
+        L"Процеси",
+        L"Файли",
+        L"Автозапуск",
+        L"Реєстр",
+        L"Завдання",
+        L"Налаштування"
     };
 
-    int widths[] = {
-        270,
-        290,
-        220
-    };
-
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 6; i++)
     {
-        LVCOLUMNW column = {};
-
-        column.mask = LVCF_TEXT | LVCF_WIDTH;
-        column.pszText =
-            const_cast<LPWSTR>(names[i]);
-
-        column.cx = widths[i];
-
-        ListView_InsertColumn(
-            hList,
-            i,
-            &column
-        );
-    }
-}
-
-// ===============================
-// ГОЛОВНЕ ВІКНО
-// ===============================
-
-LRESULT CALLBACK WindowProc(
-    HWND hwnd,
-    UINT msg,
-    WPARAM wp,
-    LPARAM lp)
-{
-    switch (msg)
-    {
-    case WM_CREATE:
-    {
-        hFont = CreateFontW(
-            18,
-            0, 0, 0,
-            FW_NORMAL,
-            FALSE,
-            FALSE,
-            FALSE,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            DEFAULT_PITCH,
-            L"Segoe UI"
-        );
-
-        HWND title = CreateWindowW(
-            L"STATIC",
-            L"OMASTRO RESCUE.",
-            WS_CHILD | WS_VISIBLE,
-            18, 12, 600, 38,
-            hwnd,
-            nullptr,
-            nullptr,
-            nullptr
-        );
-
-        SendMessageW(
-            title,
-            WM_SETFONT,
-            (WPARAM)hFont,
-            TRUE
-        );
-
-        hTabs = CreateWindowW(
-            WC_TABCONTROLW,
-            L"",
-            WS_CHILD | WS_VISIBLE |
-            WS_CLIPSIBLINGS,
-            15, 55, 950, 45,
-            hwnd,
-            nullptr,
-            nullptr,
-            nullptr
-        );
-
-        for (int i = 0; i < 6; ++i)
-        {
-            TCITEMW item = {};
-
-            item.mask = TCIF_TEXT;
-
-            item.pszText =
-                const_cast<LPWSTR>(tabNames[i]);
-
-            TabCtrl_InsertItem(
-                hTabs,
-                i,
-                &item
-            );
-        }
+        TCITEMW item{};
+        item.mask = TCIF_TEXT;
+        item.pszText = const_cast<LPWSTR>(names[i]);
 
         SendMessageW(
             hTabs,
-            WM_SETFONT,
-            (WPARAM)hFont,
-            TRUE
+            TCM_INSERTITEMW,
+            i,
+            reinterpret_cast<LPARAM>(&item)
         );
-
-        hRefresh = CreateWindowW(
-            L"BUTTON",
-            L"Оновити",
-            WS_CHILD | WS_VISIBLE,
-            820, 110, 120, 35,
-            hwnd,
-            (HMENU)200,
-            nullptr,
-            nullptr
-        );
-
-        hList = CreateWindowW(
-            WC_LISTVIEWW,
-            L"",
-            WS_CHILD | WS_VISIBLE |
-            LVS_REPORT | LVS_SINGLESEL,
-            15, 155, 950, 440,
-            hwnd,
-            nullptr,
-            nullptr,
-            nullptr
-        );
-
-        ListView_SetExtendedListViewStyle(
-            hList,
-            LVS_EX_FULLROWSELECT |
-            LVS_EX_GRIDLINES
-        );
-
-        CreateColumns();
-
-        hStatus = CreateWindowW(
-            L"STATIC",
-            L"Система готова.",
-            WS_CHILD | WS_VISIBLE,
-            18, 605, 900, 30,
-            hwnd,
-            nullptr,
-            nullptr,
-            nullptr
-        );
-
-        SendMessageW(
-            hRefresh,
-            WM_SETFONT,
-            (WPARAM)hFont,
-            TRUE
-        );
-
-        SendMessageW(
-            hList,
-            WM_SETFONT,
-            (WPARAM)hFont,
-            TRUE
-        );
-
-        SendMessageW(
-            hStatus,
-            WM_SETFONT,
-            (WPARAM)hFont,
-            TRUE
-        );
-
-        RefreshPage();
-
-        break;
     }
 
-    case WM_COMMAND:
-    {
-        if (LOWORD(wp) == 200)
-            RefreshPage();
+    hList = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        WC_LISTVIEWW,
+        L"",
+        WS_CHILD | WS_VISIBLE |
+        LVS_REPORT | LVS_SINGLESEL |
+        LVS_SHOWSELALWAYS,
+        10, 55, 900, 450,
+        hwnd,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr
+    );
 
-        break;
+    ListView_SetExtendedListViewStyle(
+        hList,
+        LVS_EX_FULLROWSELECT |
+        LVS_EX_GRIDLINES |
+        LVS_EX_DOUBLEBUFFER
+    );
+
+    hStatus = CreateWindowExW(
+        0,
+        L"STATIC",
+        L"OMASTRO RESCUE готовий до роботи.",
+        WS_CHILD | WS_VISIBLE,
+        10, 515, 900, 25,
+        hwnd,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr
+    );
+
+    ShowPage(0);
+}
+
+LRESULT CALLBACK WindowProcedure(
+    HWND hwnd,
+    UINT message,
+    WPARAM wParam,
+    LPARAM lParam)
+{
+    switch (message)
+    {
+    case WM_CREATE:
+        CreateInterface(hwnd);
+        return 0;
+
+    case WM_SIZE:
+    {
+        int width = LOWORD(lParam);
+        int height = HIWORD(lParam);
+
+        if (hTabs)
+            MoveWindow(hTabs, 10, 10, width - 20, 35, TRUE);
+
+        if (hList)
+            MoveWindow(
+                hList,
+                10, 55,
+                width - 20,
+                height - 95,
+                TRUE
+            );
+
+        if (hStatus)
+            MoveWindow(
+                hStatus,
+                10,
+                height - 30,
+                width - 20,
+                22,
+                TRUE
+            );
+
+        return 0;
     }
 
     case WM_NOTIFY:
     {
-        LPNMHDR header =
-            reinterpret_cast<LPNMHDR>(lp);
+        NMHDR* header = reinterpret_cast<NMHDR*>(lParam);
 
         if (header->hwndFrom == hTabs &&
             header->code == TCN_SELCHANGE)
         {
-            currentTab = TabCtrl_GetCurSel(hTabs);
-            RefreshPage();
+            int selected = (int)SendMessageW(
+                hTabs,
+                TCM_GETCURSEL,
+                0,
+                0
+            );
+
+            ShowPage(selected);
         }
 
-        break;
+        return 0;
     }
 
     case WM_DESTROY:
-    {
-        if (hFont)
-        {
-            DeleteObject(hFont);
-            hFont = nullptr;
-        }
-
         PostQuitMessage(0);
-        break;
+        return 0;
     }
 
-    default:
-        return DefWindowProcW(
-            hwnd,
-            msg,
-            wp,
-            lp
-        );
-    }
-
-    return 0;
+    return DefWindowProcW(
+        hwnd, message, wParam, lParam
+    );
 }
 
-// ===============================
-// ЗАПУСК ПРОГРАМИ
-// ===============================
-
-int WINAPI WinMain(
+int WINAPI wWinMain(
     HINSTANCE instance,
     HINSTANCE,
-    LPSTR,
+    PWSTR,
     int show)
 {
-    INITCOMMONCONTROLSEX controls = {};
-
+    INITCOMMONCONTROLSEX controls{};
     controls.dwSize = sizeof(controls);
-
     controls.dwICC =
-        ICC_TAB_CLASSES |
-        ICC_LISTVIEW_CLASSES;
+        ICC_LISTVIEW_CLASSES |
+        ICC_TAB_CLASSES;
 
     InitCommonControlsEx(&controls);
 
-    WNDCLASSW wc = {};
-
-    wc.lpfnWndProc = WindowProc;
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = WindowProcedure;
     wc.hInstance = instance;
-    wc.lpszClassName = L"OMASTRO_RESCUE_MAIN";
+    wc.lpszClassName = L"OMASTRO_RESCUE_WINDOW";
     wc.hCursor = LoadCursorW(
         nullptr,
-        IDC_ARROW
+        MAKEINTRESOURCEW(32512)
     );
-
-    wc.hbrBackground =
-        (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
 
     if (!RegisterClassW(&wc))
         return 1;
 
-    HWND hwnd = CreateWindowW(
+    hMain = CreateWindowExW(
+        0,
         wc.lpszClassName,
-        L"OMASTRO RESCUE.",
+        APP_TITLE,
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         1000,
-        700,
+        650,
         nullptr,
         nullptr,
         instance,
         nullptr
     );
 
-    if (!hwnd)
+    if (!hMain)
         return 1;
 
-    ShowWindow(hwnd, show);
-    UpdateWindow(hwnd);
+    ShowWindow(hMain, show);
+    UpdateWindow(hMain);
 
-    MSG message = {};
+    MSG message{};
 
-    while (GetMessageW(
-        &message,
-        nullptr,
-        0,
-        0) > 0)
+    while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
         TranslateMessage(&message);
         DispatchMessageW(&message);
